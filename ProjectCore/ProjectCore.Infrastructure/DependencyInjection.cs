@@ -28,6 +28,7 @@ namespace ProjectCore.Infrastructure
 
             services.AddScoped<IUserRepository, UserRepository>();
             services.AddScoped<TenantDatabaseRouter>();
+            services.AddScoped<StartupDatabaseMigration>();
             services.AddScoped<IPermissionRepository, PermissionRepository>();
             services.AddScoped<IUnitOfWork, UnitOfWork>();
             services.AddScoped<IPasswordHasher, BCryptPasswordHasher>();

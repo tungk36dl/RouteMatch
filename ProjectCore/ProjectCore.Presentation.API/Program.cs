@@ -9,6 +9,7 @@ using ProjectCore.Application;
 using ProjectCore.Application.UseCases.Permissions.Scan;
 using ProjectCore.Application.UseCases.SeedData;
 using ProjectCore.Infrastructure;
+using ProjectCore.Infrastructure.Persistence;
 using ProjectCore.Presentation.API.Authentication;
 using ProjectCore.Presentation.API.Middleware;
 using ProjectCore.Presentation.API.Permissions;
@@ -186,10 +187,17 @@ builder.Services.AddScoped<IPermissionScanner, ApiPermissionScanner>();
 
 var app = builder.Build();
 
-if (app.Configuration.GetValue<bool>("AdminSeed:RunOnStartup"))
+var migrateOnStartup = app.Configuration.GetValue<bool?>("DatabaseMigration:RunOnStartup")
+    ?? app.Environment.IsDevelopment();
+var seedOnStartup = app.Configuration.GetValue<bool>("AdminSeed:RunOnStartup");
+if (migrateOnStartup || seedOnStartup)
 {
     await using var scope = app.Services.CreateAsyncScope();
-    await scope.ServiceProvider.GetRequiredService<SeedDataHandler>().SeedAsync();
+    var startupCancellation = app.Lifetime.ApplicationStopping;
+    if (migrateOnStartup)
+        await scope.ServiceProvider.GetRequiredService<StartupDatabaseMigration>().ApplyAsync(startupCancellation);
+    if (seedOnStartup)
+        await scope.ServiceProvider.GetRequiredService<SeedDataHandler>().SeedAsync(startupCancellation);
 }
 
 // ========== Middleware Pipeline ==========

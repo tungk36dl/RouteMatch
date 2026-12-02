@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import { useOrganizationStore } from "@/stores/organization-store";
 import type { ApiResponse } from "@/types/api";
 import type { OrganizationOptions } from "@/types/auth";
 
@@ -67,6 +68,7 @@ export const tenantService = {
   },
   async createOrganization(input: { name: string; parentId: string | null }) {
     await api.post(`${tenant}/organizations`, input, adminRequest);
+    useOrganizationStore.getState().invalidateOrganizations();
   },
   async saveRole(input: { id?: string; name: string; description: string; permissionIds: string[] }) {
     const { id, name, description, permissionIds } = input;
@@ -97,6 +99,8 @@ export const tenantService = {
     )).data.data;
   },
   async renameOrganization(name: string) {
-    return (await api.patch<ApiResponse<WorkspaceInfo>>(`${tenant}/workspace/organization`, { name })).data.data;
+    const response = await api.patch<ApiResponse<WorkspaceInfo>>(`${tenant}/workspace/organization`, { name });
+    useOrganizationStore.getState().invalidateOrganizations();
+    return response.data.data;
   },
 };

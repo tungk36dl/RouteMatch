@@ -1,0 +1,9 @@
+# Identity máy này (ADR-033 QĐ-20) — không commit tên người
+profile.user.json
+
+# Entry agent cá nhân (ADR-035) — tiến độ + nhắc việc; khuôn = memory.md.example
+memory.md
+
+# docgraph — index SQLite sinh lại được từ docs/ (npm run docgraph:check / docgraph_index); không commit
+docgraph.db
+docgraph.db-*

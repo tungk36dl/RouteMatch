@@ -161,7 +161,7 @@ cp appsettings.Development.example.json appsettings.Development.json
 # Production (Docker / deploy): cp appsettings.Production.example.json appsettings.Production.json
 ```
 
-EF Core sẽ migrate / seed khi API khởi động (xem `Program.cs`).
+Ở môi trường Development, API tự chạy migration khi khởi động. Trình tự là Master DB, Shared DB nếu đã cấu hình, rồi Isolated DB của các tenant đang hoạt động. Có thể đặt `DatabaseMigration:RunOnStartup` để đổi mặc định. Seed Host Admin và danh mục Permission chạy sau migration khi bật `AdminSeed:RunOnStartup`.
 
 ### 2. Backend
 
@@ -186,6 +186,17 @@ npm run dev
 
 CORS mặc định cho phép `http://localhost:3000` và `https://localhost:3000`.
 
+### 4. Kiểm thử T7 với hai database
+
+Trong `appsettings.Development.json`, giữ chuỗi kết nối `ConnectionStrings:DefaultConnection` trỏ đến `do_an_test` rồi sao chép giá trị đó vào `ConnectionStrings:SharedTenantConnection`. Cấu hình này dùng `do_an_test` cho danh mục Master và cho dữ liệu của các tenant Shared. Dùng `do_an_test_2` làm database riêng của tenant Isolated.
+
+1. Bật `AdminSeed:RunOnStartup=true` ở lần khởi tạo đầu tiên và giữ thông tin admin đã cấu hình. Khởi động lại BE để migration chạy trước khi seed. Sau khi xác nhận đăng nhập Host Admin thành công, có thể tắt seed ở các lần khởi động tiếp theo.
+2. Tạo các tài khoản test ở **Users** với quyền Host Admin. Ở **Tenants**, tạo hai tenant Shared với tuỳ chọn **Use an isolated database** bỏ chọn. Tạo một tenant Isolated với tuỳ chọn này được chọn và chuỗi kết nối trỏ đến `do_an_test_2`. Gán Tenant Admin cho từng tenant khi tạo.
+3. Khởi động lại BE sau khi đăng ký tenant Isolated để startup tìm thấy kết nối mới và áp migration `TenantDbContext` vào `do_an_test_2`.
+4. Đăng nhập từng tenant và tạo một Root Org với tên phân biệt. Xác nhận mỗi tenant Shared chỉ thấy org của mình dù hai tenant dùng chung database. Trong SQL Server, hai Root Org Shared nằm ở `do_an_test.dbo.Organizations` với `TenantId` khác nhau. Root Org Isolated nằm ở `do_an_test_2.dbo.Organizations`.
+
+Runner PowerShell `ProjectCore/tests/ProjectCore.Tenancy.UnitTests/Invoke-TenantApiSmoke.ps1` chạy lại kịch bản trên SQL Server LocalDB tạm. Truyền `-ShareMasterDatabase` để dùng hai database với cách bố trí như trên.
+
 ---
 
 ## Cấu hình môi trường
@@ -206,7 +217,10 @@ ASP.NET Core merge theo thứ tự: `appsettings.json` → `appsettings.{Environ
 
 | Key | Mô tả |
 |-----|--------|
-| `ConnectionStrings:DefaultConnection` | SQL Server |
+| `ConnectionStrings:DefaultConnection` | SQL Server Master DB |
+| `ConnectionStrings:SharedTenantConnection` | SQL Server dùng chung cho các tenant Shared |
+| `DatabaseMigration:RunOnStartup` | Mặc định bật trong Development, tắt ở các môi trường khác |
+| `AdminSeed:RunOnStartup` | Seed Host Admin và danh mục Permission sau migration khi đặt `true` |
 | `JwtSettings:SecretKey` | Khóa HS256 (≥ 32 ký tự) |
 | `JwtSettings:Issuer` / `Audience` | Issuer / audience JWT |
 | `JwtSettings:AccessTokenExpirationMinutes` | TTL access token |

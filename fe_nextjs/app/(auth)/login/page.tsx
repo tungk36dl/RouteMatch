@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState, useEffect } from "react";
+import { Suspense, useState, useEffect, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -21,6 +21,8 @@ const loginSchema = z.object({
 
 type LoginForm = z.infer<typeof loginSchema>;
 
+const subscribeToHydration = () => () => {};
+
 function LoginForm_() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -31,6 +33,7 @@ function LoginForm_() {
   const [loading, setLoading] = useState(false);
   const [tenantOptions, setTenantOptions] = useState<TenantOption[]>([]);
   const [tenantId, setTenantId] = useState("");
+  const canSubmit = useSyncExternalStore(subscribeToHydration, () => true, () => false);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -170,7 +173,7 @@ function LoginForm_() {
           </div>
 
           {/* Form */}
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-7"
+          <form method="post" onSubmit={handleSubmit(onSubmit)} className="space-y-7"
             onChange={(event) => {
               if (event.target instanceof HTMLInputElement && tenantOptions.length) {
                 setTenantOptions([]);
@@ -212,6 +215,7 @@ function LoginForm_() {
             <div className="pt-2">
               <Button
                 type="submit"
+                disabled={!canSubmit}
                 loading={loading}
                 className="w-full"
                 size="lg"

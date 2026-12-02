@@ -1,14 +1,13 @@
-param([int]$Port = 5079, [int]$FrontendPort = 3079, [string]$PlaywrightModule)
+param([int]$Port = 5079, [int]$FrontendPort = 3079, [string]$PlaywrightModule, [switch]$ShareMasterDatabase)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$infra = Join-Path $root 'ProjectCore.Infrastructure'
 $dll = Join-Path $root 'ProjectCore.Presentation.API\bin\Release\net9.0\ProjectCore.Presentation.API.dll'
 if (!(Test-Path $dll)) { throw 'Build API in Release first.' }
 $id = [guid]::NewGuid().ToString('N')
 $prefix = "ProjectCore_TenancySmoke_$id"
 $server = 'Server=(localdb)\MSSQLLocalDB;Integrated Security=True;TrustServerCertificate=True'
 $master = "$server;Database=${prefix}_Master"
-$shared = "$server;Database=${prefix}_Shared"
+$shared = if ($ShareMasterDatabase) { $master } else { "$server;Database=${prefix}_Shared" }
 $isolated = "$server;Database=${prefix}_Isolated"
 $base = "http://localhost:$Port"
 $frontend = "http://localhost:$FrontendPort"
@@ -48,9 +47,38 @@ function Call-Api {
 function Login($Name, $TenantId = $null, [int]$Expect = 200) {
     Call-Api POST '/api/auth/login' @{ userNameOrEmail = "$Name@example.com"; password = $password; tenantId = $TenantId } -Expect $Expect
 }
-function Migrate($Context, $Connection) {
-    dotnet ef database update --project $infra --context $Context --configuration Release --no-build --connection $Connection
-    if ($LASTEXITCODE -ne 0) { throw "Migration failed for $Context." }
+function Start-TestApi($LogName) {
+    $start = @{
+        FilePath = 'dotnet'
+        ArgumentList = ('"{0}"' -f $dll)
+        WorkingDirectory = $logDir
+        WindowStyle = 'Hidden'
+        PassThru = $true
+        RedirectStandardOutput = (Join-Path $logDir "$LogName.log")
+        RedirectStandardError = (Join-Path $logDir "$LogName.err.log")
+    }
+    Start-Process @start
+}
+function Wait-ForHostSession($Process) {
+    for ($attempt = 0; $attempt -lt 45; $attempt++) {
+        if ($Process.HasExited) { throw "API stopped during startup. Logs: $logDir" }
+        try { return (Login hostadmin) } catch { Start-Sleep -Milliseconds 500 }
+    }
+    throw "Host Admin could not sign in after startup. Logs: $logDir"
+}
+function Get-RootOrganizationIds($ConnectionString) {
+    $connection = [System.Data.SqlClient.SqlConnection]::new($ConnectionString)
+    try {
+        $connection.Open()
+        $command = $connection.CreateCommand()
+        try {
+            $command.CommandText = 'SELECT Id FROM dbo.Organizations WHERE ParentId IS NULL;'
+            $reader = $command.ExecuteReader()
+            try {
+                while ($reader.Read()) { $reader.GetGuid(0).ToString() }
+            } finally { $reader.Dispose() }
+        } finally { $command.Dispose() }
+    } finally { $connection.Dispose() }
 }
 $api = $null
 $next = $null
@@ -59,6 +87,7 @@ $settings = @{
     ASPNETCORE_URLS = $base
     ConnectionStrings__DefaultConnection = $master
     ConnectionStrings__SharedTenantConnection = $shared
+    DatabaseMigration__RunOnStartup = 'true'
     AdminSeed__RunOnStartup = 'true'
     ADMIN_USERNAME = 'hostadmin'
     ADMIN_EMAIL = 'hostadmin@example.com'
@@ -72,38 +101,31 @@ $settings = @{
 }
 $previousSettings = @{}
 try {
-    Migrate ApplicationDbContext $master
-    Migrate TenantDbContext $shared
-    Migrate TenantDbContext $isolated
     New-Item -ItemType Directory -Path $logDir | Out-Null
     foreach ($key in $settings.Keys) {
         $previousSettings[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $settings[$key])
     }
-    $start = @{
-        FilePath = 'dotnet'
-        ArgumentList = ('"{0}"' -f $dll)
-        WorkingDirectory = $logDir
-        WindowStyle = 'Hidden'
-        PassThru = $true
-        RedirectStandardOutput = (Join-Path $logDir 'api.log')
-        RedirectStandardError = (Join-Path $logDir 'api.err.log')
-    }
-    $api = Start-Process @start
-    $hostSession = $null
-    for ($attempt = 0; $attempt -lt 30 -and !$hostSession; $attempt++) {
-        if ($api.HasExited) { throw "API stopped during startup. Logs: $logDir" }
-        try { $hostSession = Login hostadmin } catch { Start-Sleep -Milliseconds 500 }
-    }
+    $api = Start-TestApi 'api-initial'
+    $hostSession = Wait-ForHostSession $api
     if (!$hostSession.user.isSystemAdmin -or $hostSession.user.tenantId) { throw 'Host seed failed.' }
     $hostToken = $hostSession.accessToken
     $null = Call-Api POST '/api/users' @{ userName = 'tenadmin'; email = 'tenadmin@example.com'; password = $password } $hostToken -Expect 201
     $member = Call-Api POST '/api/users' @{ userName = 'member'; email = 'member@example.com'; password = $password } $hostToken -Expect 201
+    $null = Call-Api POST '/api/users' @{ userName = 'duplicateemail'; email = 'member@example.com'; password = $password } $hostToken -Expect 409
+    $null = Call-Api POST '/api/users' @{ userName = 'member'; email = 'duplicate@example.com'; password = $password } $hostToken -Expect 409
     $a = Call-Api POST '/api/host/tenants' @{ name = 'Shared A'; adminEmail = 'tenadmin@example.com' } $hostToken -Expect 201
     $b = Call-Api POST '/api/host/tenants' @{ name = 'Shared B'; adminEmail = 'member@example.com' } $hostToken -Expect 201
     $c = Call-Api POST '/api/host/tenants' @{ name = 'Isolated'; adminEmail = 'tenadmin@example.com'; connectionString = $isolated } $hostToken -Expect 201
     if (!$c.isIsolated -or $a.isIsolated) { throw 'Unexpected storage mode.' }
+    # The new isolated tenant first becomes a startup migration target on the next boot.
+    Stop-Process -Id $api.Id
+    if (!$api.WaitForExit(10000)) { throw 'Initial API process did not exit.' }
+    $api = Start-TestApi 'api-restarted'
+    $hostSession = Wait-ForHostSession $api
+    if (!$hostSession.user.isSystemAdmin -or $hostSession.user.tenantId) { throw 'Host scope changed after restart.' }
     if (@(Login tenadmin -Expect 409).Count -ne 2) { throw 'Tenant selection did not list both memberships.' }
+    $null = Login tenadmin $b.id -Expect 403
     $adminA = (Login tenadmin $a.id).accessToken
     $adminB = (Login member $b.id).accessToken
     $adminC = (Login tenadmin $c.id).accessToken
@@ -114,6 +136,12 @@ try {
     })
     $rootB = Call-Api POST '/api/tenant/organizations' @{ name = 'Root B' } $adminB -Expect 201
     $rootC = Call-Api POST '/api/tenant/organizations' @{ name = 'Root C' } $adminC -Expect 201
+    $sharedRoots = @(Get-RootOrganizationIds $shared)
+    $isolatedRoots = @(Get-RootOrganizationIds $isolated)
+    if ($sharedRoots.Count -ne 2 -or $rootA.id -notin $sharedRoots -or $rootB.id -notin $sharedRoots -or
+        $isolatedRoots.Count -ne 1 -or $rootC.id -notin $isolatedRoots) {
+        throw 'Roots were not written to their expected physical databases.'
+    }
     $seen = (Call-Api GET '/api/tenant/organizations' $null $adminA).organizations
     if ($seen.Count -ne 4 -or $rootB.id -in $seen.id -or $rootC.id -in $seen.id) { throw 'Organization isolation failed.' }
     $seenIsolated = (Call-Api GET '/api/tenant/organizations' $null $adminC).organizations
@@ -125,6 +153,7 @@ try {
     $memberSession = Login member $a.id
     if ($memberSession.user.isTenantAdmin) { throw 'Admin privilege leaked between tenants.' }
     $memberToken = $memberSession.accessToken
+    $null = Call-Api GET '/api/tenant/roles' $null $memberToken -Expect 403
     $null = Call-Api GET '/api/tenant/workspace' $null $memberToken -Expect 403
     $permissions = Call-Api GET '/api/tenant/roles/permissions' $null $adminA
     $ids = @($permissions | Where-Object { $_.code -in 'TENANTWORKSPACE.SUMMARY', 'TENANTWORKSPACE.ORGANIZATION', 'TENANTWORKSPACE.RENAMEORGANIZATION' } | ForEach-Object id)
@@ -142,19 +171,30 @@ try {
     $branchIds = @($branches[0].id, $branches[1].id)
     $null = Call-Api PUT $grantPath @{ orgIds = $branchIds; defaultOrgId = $branchIds[0] } $adminA
     $null = Call-Api PUT $grantPath @{ orgIds = $branchIds; defaultOrgId = $branchIds[1] } $adminA
+    $null = Call-Api PUT $grantPath @{ orgIds = @($rootB.id); defaultOrgId = $rootB.id } $adminA -Expect 400
     $options = Call-Api GET '/api/tenant/organizations' $null $memberToken
     if ($options.defaultOrgId -ne $branchIds[1] -or $options.organizations.Count -ne 2) { throw 'Direct or default org grants failed.' }
     $null = Call-Api GET '/api/tenant/workspace/organization' $null $memberToken @{ 'X-Org-Id' = $branches[2].id } -Expect 403
     $branch = Call-Api GET '/api/tenant/workspace/organization' $null $memberToken @{ 'X-Org-Id' = $branches[0].id }
     if ($branch.name -ne 'East' -or !$branch.canEdit) { throw 'Missing-org request changed data or effective write permission.' }
+    $branch = Call-Api GET '/api/tenant/workspace/organization' $null $memberToken @{ 'X-Org-Id' = $branches[1].id }
+    if ($branch.name -ne 'West') { throw 'The second direct organization was not accessible.' }
     $null = Call-Api PUT $grantPath @{ orgIds = @($rootA.id); defaultOrgId = $rootA.id } $adminA
+    $rootWorkspace = Call-Api GET '/api/tenant/workspace/organization' $null $memberToken @{ 'X-Org-Id' = $rootA.id }
+    if ($rootWorkspace.id -ne $rootA.id) { throw 'The granted root organization was not accessible.' }
     $renamed = Call-Api PATCH '/api/tenant/workspace/organization' @{ name = 'North renamed' } $memberToken @{ 'X-Org-Id' = $branches[2].id }
     if ($renamed.name -ne 'North renamed') { throw 'Org-scoped write failed with valid scope and permission.' }
     $null = Call-Api GET '/api/tenant/workspace/organization' $null $memberToken @{ 'X-Org-Id' = $rootB.id } -Expect 403
     $newSession = Call-Api POST '/api/auth/refresh' @{ accessToken = $memberToken; refreshToken = $memberSession.refreshToken }
     $profile = Call-Api GET '/api/auth/me' $null $newSession.accessToken
     if ($profile.tenantId -ne $a.id -or $profile.isTenantAdmin) { throw 'Refresh changed the tenant scope.' }
-    'Tenant API smoke passed on Master DB, two shared tenants, and one isolated tenant.'
+    $null = Call-Api POST '/api/auth/refresh' @{ accessToken = $memberToken; refreshToken = $memberSession.refreshToken } -Expect 401
+    if ($PlaywrightModule) {
+        $employee = Call-Api POST '/api/users' @{ userName = 'employee'; email = 'employee@example.com'; password = $password } $hostToken -Expect 201
+        $null = Call-Api POST '/api/tenant/members' @{ email = 'employee@example.com' } $adminA
+        $null = Call-Api PUT "/api/tenant/members/$($employee.id)/roles" @{ roleIds = @($role.id) } $adminA
+    }
+    "Startup migrations and tenant API smoke passed. Co-located Master and Shared DB: $([bool]$ShareMasterDatabase)."
     if ($PlaywrightModule) {
         $frontendRoot = Join-Path (Split-Path $root -Parent) 'fe_nextjs'
         $startNext = @{

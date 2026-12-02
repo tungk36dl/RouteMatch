@@ -1,0 +1,12 @@
+{
+  "version": 3,
+  "project_name": "ProjectWithCleanArchitecture_API",
+  "project_summary": "ASP.NET Core Clean Architecture API and Next.js frontend for user, role, permission, and tenant management.",
+  "docs_provider": "local",
+  "tasks_provider": "none",
+  "chat_provider": "none",
+  "code_provider": "local",
+  "surfaces": [
+    "docs"
+  ]
+}

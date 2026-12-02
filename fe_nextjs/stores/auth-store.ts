@@ -1,14 +1,16 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { AuthUser } from "@/types/auth";
+import { useOrganizationStore } from "@/stores/organization-store";
+
+export const AUTH_STORAGE_KEY = "auth-storage";
 
 interface AuthState {
   user: AuthUser | null;
   accessToken: string | null;
   refreshToken: string | null;
   isAuthenticated: boolean;
-  activeOrgId: string | null;
-  setActiveOrgId: (orgId: string | null) => void;
+  sessionKey: string | null;
 
   setAuth: (user: AuthUser, accessToken: string, refreshToken: string) => void;
   setTokens: (accessToken: string, refreshToken: string) => void;
@@ -23,29 +25,32 @@ export const useAuthStore = create<AuthState>()(
       accessToken: null,
       refreshToken: null,
       isAuthenticated: false,
-      activeOrgId: null,
-      setActiveOrgId: (orgId) => set({ activeOrgId: orgId }),
+      sessionKey: null,
 
-      setAuth: (user, accessToken, refreshToken) =>
+      setAuth: (user, accessToken, refreshToken) => {
+        useOrganizationStore.getState().setActiveOrgId(null);
         set({
           user,
           accessToken,
           refreshToken,
           isAuthenticated: true,
-          activeOrgId: null,
-        }),
+          sessionKey: crypto.getRandomValues(new Uint32Array(4)).join("-"),
+        });
+      },
 
       setTokens: (accessToken, refreshToken) =>
         set({ accessToken, refreshToken }),
 
-      logout: () =>
+      logout: () => {
+        useOrganizationStore.getState().setActiveOrgId(null);
         set({
           user: null,
           accessToken: null,
           refreshToken: null,
           isAuthenticated: false,
-          activeOrgId: null,
-        }),
+          sessionKey: null,
+        });
+      },
 
       hasPermission: (permission: string) => {
         const { user } = get();
@@ -53,12 +58,13 @@ export const useAuthStore = create<AuthState>()(
       },
     }),
     {
-      name: "auth-storage",
+      name: AUTH_STORAGE_KEY,
       partialize: (state) => ({
         user: state.user,
         accessToken: state.accessToken,
         refreshToken: state.refreshToken,
         isAuthenticated: state.isAuthenticated,
+        sessionKey: state.sessionKey,
       }),
     }
   )

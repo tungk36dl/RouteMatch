@@ -25,9 +25,11 @@ public sealed class TenantDatabaseRouter(ApplicationDbContext master, IConfigura
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new InvalidOperationException("SharedTenantConnection is required for tenants on the shared database.");
 
-        var options = new DbContextOptionsBuilder<TenantDbContext>().UseSqlServer(connectionString).Options;
-        return new TenantDbContext(options, tenant.Id);
+        return CreateContext(connectionString, tenant.Id);
     }
+
+    internal static TenantDbContext CreateContext(string connectionString, Guid tenantId) =>
+        new(new DbContextOptionsBuilder<TenantDbContext>().UseSqlServer(connectionString).Options, tenantId);
 
     public async Task<IReadOnlyList<string>> GetPermissionsAsync(UserTenant membership, CancellationToken cancellationToken)
     {

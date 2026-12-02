@@ -2,6 +2,7 @@
 
 import { Users, Building2, Activity, ArrowRight } from "lucide-react";
 import { useAuthStore } from "@/stores/auth-store";
+import { useOrganizationStore } from "@/stores/organization-store";
 import { Header } from "@/components/layout/header";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -36,7 +37,8 @@ const cards = [
 ];
 
 export default function DashboardPage() {
-  const { user, activeOrgId } = useAuthStore();
+  const user = useAuthStore((state) => state.user);
+  const activeOrgId = useOrganizationStore((state) => state.activeOrgId);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [workspaceError, setWorkspaceError] = useState("");
   const [saveError, setSaveError] = useState("");

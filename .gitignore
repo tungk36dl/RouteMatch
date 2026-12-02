@@ -147,3 +147,12 @@ $RECYCLE.BIN/
 *.tmp
 *.cache
 
+# Minipower local runtime and links to the local Minipower checkout
+/.minipower/
+/.agents/minipower-agent-*
+/.agents/skills/minipower-*
+/.claude/agents/minipower-agent-*.md
+/.claude/skills/minipower-*
+/.claude/settings.json.bak
+/.opencode/agents/minipower-agent-*.md
+

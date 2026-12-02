@@ -3,34 +3,56 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/stores/auth-store";
+import { useOrganizationStore } from "@/stores/organization-store";
 import { Sidebar } from "@/components/layout/sidebar";
 import { PageLoading } from "@/components/ui/loading";
 import { authService } from "@/services/auth.service";
 import type { AuthUser, OrganizationOptions } from "@/types/auth";
 
-const subscribeHydration = (notify: () => void) => useAuthStore.persist.onFinishHydration(notify);
+const subscribeHydration = (notify: () => void) =>
+  useAuthStore.persist?.onFinishHydration(notify) ?? (() => {});
+const getHydrationSnapshot = () => useAuthStore.persist?.hasHydrated() ?? true;
 
-function claimOrgTab(storageKey: string, signal: AbortSignal): Promise<void> {
-  if (!navigator.locks) return Promise.resolve();
+const orgTabClaims = new Map<string, Promise<void>>();
+
+function claimOrgTab(storageKey: string): Promise<void> {
+  const existingClaim = orgTabClaims.get(storageKey);
+  if (existingClaim) return existingClaim;
   const ownerKey = `${storageKey}:tab`;
+  const previousId = sessionStorage.getItem(ownerKey);
+  let copiedFromOpener = false;
+  try {
+    copiedFromOpener = !!previousId && window.opener?.sessionStorage.getItem(ownerKey) === previousId;
+  } catch {
+    // The opener can be on a different origin.
+  }
+  if (copiedFromOpener) sessionStorage.removeItem(storageKey);
+  const tabId = !copiedFromOpener && previousId ? previousId : crypto.randomUUID();
+  sessionStorage.setItem(ownerKey, tabId);
+  if (!navigator.locks) return Promise.resolve();
 
-  return new Promise((resolve, reject) => {
+  const claimPromise = new Promise<void>((resolve, reject) => {
     const claim = (id: string, copied: boolean) => {
       navigator.locks.request(id, { ifAvailable: true }, (lock) => {
-        if (signal.aborted || !lock) {
-          if (signal.aborted) resolve();
-          else claim(crypto.randomUUID(), true);
+        if (!lock) {
+          claim(crypto.randomUUID(), true);
           return;
         }
 
         sessionStorage.setItem(ownerKey, id);
         if (copied) sessionStorage.removeItem(storageKey);
         resolve();
-        return new Promise<void>((release) => signal.addEventListener("abort", () => release(), { once: true }));
+        // A layout remount in the same document still owns this tab.
+        return new Promise<void>((release) => window.addEventListener("pagehide", () => release(), { once: true }));
       }).catch(reject);
     };
-    claim(sessionStorage.getItem(ownerKey) ?? crypto.randomUUID(), false);
+    claim(tabId, false);
+  }).catch((error) => {
+    orgTabClaims.delete(storageKey);
+    throw error;
   });
+  orgTabClaims.set(storageKey, claimPromise);
+  return claimPromise;
 }
 
 export default function DashboardLayout({
@@ -41,7 +63,7 @@ export default function DashboardLayout({
   const { isAuthenticated, user } = useAuthStore();
   const router = useRouter();
   const hydrated = useSyncExternalStore(
-    subscribeHydration, useAuthStore.persist.hasHydrated, () => false,
+    subscribeHydration, getHydrationSnapshot, () => false,
   );
 
   useEffect(() => {
@@ -64,16 +86,28 @@ export default function DashboardLayout({
 }
 
 function TenantDashboard({ user, children }: { user: AuthUser; children: React.ReactNode }) {
-  const { activeOrgId, setActiveOrgId } = useAuthStore();
+  const { activeOrgId, setActiveOrgId, revision } = useOrganizationStore();
   const storageKey = `active-org:${user.id}:${user.tenantId}`;
   const [options, setOptions] = useState<OrganizationOptions | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [tabReady, setTabReady] = useState(false);
 
   useEffect(() => {
     const scope = new AbortController();
-    claimOrgTab(storageKey, scope.signal).then(() => authService.organizations()).then((result) => {
-      if (scope.signal.aborted) return;
+    claimOrgTab(storageKey).then(() => {
+      if (!scope.signal.aborted) setTabReady(true);
+    }).catch(() => {
+      if (!scope.signal.aborted) setFailed(true);
+    });
+    return () => scope.abort();
+  }, [attempt, storageKey]);
+
+  useEffect(() => {
+    if (!tabReady) return;
+    let cancelled = false;
+    authService.organizations().then((result) => {
+      if (cancelled) return;
       const saved = sessionStorage.getItem(storageKey);
       const fallback = user.isTenantAdmin ? null :
         (result.defaultOrgId ?? localStorage.getItem(storageKey));
@@ -83,10 +117,10 @@ function TenantDashboard({ user, children }: { user: AuthUser; children: React.R
       setActiveOrgId(selected);
       setOptions(result);
     }).catch(() => {
-      if (!scope.signal.aborted) setFailed(true);
+      if (!cancelled) setFailed(true);
     });
-    return () => scope.abort();
-  }, [attempt, setActiveOrgId, storageKey, user.isTenantAdmin]);
+    return () => { cancelled = true; };
+  }, [attempt, revision, setActiveOrgId, storageKey, tabReady, user.isTenantAdmin]);
 
   if (failed) {
     return <DashboardShell>
